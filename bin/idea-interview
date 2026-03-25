@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PINNED_OUROBOROS_VERSION="0.26.0b3"
+TOOL_PYTHON="${IDEA_CRYSTALLIZER_PYTHON:-$HOME/.local/share/uv/tools/ouroboros-ai/bin/python}"
+ASAN_HOME="${ASAN_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/asan}"
+APP_SCRIPT="$ASAN_HOME/app/interview_frontend.py"
+
+fail() {
+  echo "idea-interview: $*" >&2
+  exit 1
+}
+
+[[ -x "$TOOL_PYTHON" ]] || fail "Ouroboros tool Python을 찾지 못했습니다. ./install.sh 를 다시 실행하세요."
+[[ -f "$APP_SCRIPT" ]] || fail "interview_frontend.py 를 찾지 못했습니다. ./install.sh 를 다시 실행하세요."
+
+installed_version="$("$TOOL_PYTHON" - <<'PY'
+import importlib.metadata as m
+print(m.version("ouroboros-ai"))
+PY
+)"
+
+[[ "$installed_version" == "$PINNED_OUROBOROS_VERSION" ]] || fail "허용된 Ouroboros 버전은 $PINNED_OUROBOROS_VERSION 뿐입니다. 현재: $installed_version"
+
+litellm_state="$("$TOOL_PYTHON" - <<'PY'
+import importlib.util
+print("present" if importlib.util.find_spec("litellm") else "absent")
+PY
+)"
+
+[[ "$litellm_state" == "absent" ]] || fail "litellm 이 감지되었습니다. 팀 정책상 실행이 차단됩니다. ./install.sh 로 다시 설치하세요."
+
+exec "$TOOL_PYTHON" "$APP_SCRIPT" "$@"

@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_CMD="${ASAN_BASE_CMD:-$HOME/.local/bin/idea-interview}"
+CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
+ROOT_DIR="${IDEA_CRYSTALLIZER_HOME:-$CODEX_HOME_DIR/memories/idea-crystallizer}"
+DATA_DIR="$ROOT_DIR/data"
+CURRENT_DIR="$ROOT_DIR/current"
+TASK_LABEL="${ASAN_TASK_LABEL:-}"
+
+session_scope_key() {
+  local cwd scope
+  cwd="$(pwd -P)"
+  scope="$cwd"
+
+  if [[ -n "${TASK_LABEL:-}" ]]; then
+    scope="${cwd}::${TASK_LABEL}"
+  fi
+
+  if command -v shasum >/dev/null 2>&1; then
+    printf '%s' "$scope" | shasum -a 256 | awk '{print substr($1,1,16)}'
+    return 0
+  fi
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s' "$scope" | sha256sum | awk '{print substr($1,1,16)}'
+    return 0
+  fi
+
+  return 1
+}
+
+current_session_pointer_file() {
+  local key=""
+  if key="$(session_scope_key)"; then
+    printf '%s/%s.txt\n' "$CURRENT_DIR" "$key"
+    return 0
+  fi
+  return 1
+}
+
+latest_session_pointer_file() {
+  printf '%s/latest.txt\n' "$CURRENT_DIR"
+}
+
+session_file_path() {
+  local session_id="$1"
+  printf '%s/interview_%s.json\n' "$DATA_DIR" "$session_id"
+}
+
+session_matches_status() {
+  local session_id="$1"
+  local wanted_status="$2"
+  local path
+
+  path="$(session_file_path "$session_id")"
+  [[ -f "$path" ]] || return 1
+
+  if [[ "$wanted_status" == "any" ]]; then
+    return 0
+  fi
+
+  grep -q "\"status\": \"$wanted_status\"" "$path"
+}
+
+read_pointer_session() {
+  local pointer_path="$1"
+  local session_id=""
+
+  [[ -f "$pointer_path" ]] || return 1
+  session_id="$(head -n 1 "$pointer_path" | tr -d '\r\n')"
+  [[ -n "$session_id" ]] || return 1
+  printf '%s\n' "$session_id"
+}
+
+remember_session() {
+  local session_id="$1"
+  local pointer_path=""
+
+  mkdir -p "$CURRENT_DIR"
+  printf '%s\n' "$session_id" > "$(latest_session_pointer_file)"
+  if pointer_path="$(current_session_pointer_file)"; then
+    printf '%s\n' "$session_id" > "$pointer_path"
+  fi
+}
+
+parse_task_args() {
+  TASK_LABEL="${ASAN_TASK_LABEL:-}"
+  PARSED_ARGS=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -t|--task)
+        if [[ $# -lt 2 ]]; then
+          echo "작업 이름이 필요합니다. 예: -t 대시보드"
+          exit 1
+        fi
+        TASK_LABEL="$2"
+        shift 2
+        ;;
+      *)
+        PARSED_ARGS+=("$1")
+        shift
+        ;;
+    esac
+  done
+}
+
+run_base_cmd() {
+  if [[ -n "${TASK_LABEL:-}" ]]; then
+    exec env ASAN_TASK_LABEL="$TASK_LABEL" "$BASE_CMD" "$@"
+  fi
+  exec env -u ASAN_TASK_LABEL "$BASE_CMD" "$@"
+}
+
+latest_session_by_status() {
+  local wanted_status="$1"
+  local file
+  local files=()
+
+  shopt -s nullglob
+  files=("$DATA_DIR"/interview_*.json)
+  shopt -u nullglob
+
+  if [[ ${#files[@]} -eq 0 ]]; then
+    return 1
+  fi
+
+  while IFS= read -r file; do
+    if [[ "$wanted_status" == "any" ]] || grep -q "\"status\": \"$wanted_status\"" "$file"; then
+      basename "$file" .json | sed 's/^interview_//'
+      return 0
+    fi
+  done < <(ls -1t "${files[@]}")
+
+  return 1
+}
+
+preferred_session_by_status() {
+  local wanted_status="$1"
+  local pointer_path=""
+  local session_id=""
+
+  if pointer_path="$(current_session_pointer_file)"; then
+    if session_id="$(read_pointer_session "$pointer_path")" && session_matches_status "$session_id" "$wanted_status"; then
+      printf '%s\n' "$session_id"
+      return 0
+    fi
+  fi
+
+  pointer_path="$(latest_session_pointer_file)"
+  if session_id="$(read_pointer_session "$pointer_path")" && session_matches_status "$session_id" "$wanted_status"; then
+    printf '%s\n' "$session_id"
+    return 0
+  fi
+
+  latest_session_by_status "$wanted_status"
+}
+
+run_answer_alias() {
+  local session_id=""
+
+  if [[ ${1:-} == "--session" ]]; then
+    if [[ $# -lt 3 ]]; then
+      echo "세션 ID와 답변이 필요합니다."
+      exit 1
+    fi
+    session_id="$2"
+    remember_session "$session_id"
+    shift 2
+  else
+    if ! session_id="$(preferred_session_by_status "in_progress")"; then
+      echo "진행 중인 인터뷰 세션이 없습니다. 먼저 'asan 명령하달 \"아이디어\"'로 시작하세요."
+      exit 1
+    fi
+  fi
+
+  if [[ $# -eq 0 ]]; then
+    echo "답변 내용이 필요합니다."
+    exit 1
+  fi
+
+  run_base_cmd answer --session "$session_id" --answer "$*"
+}
+
+run_show_alias() {
+  local session_id=""
+
+  if [[ ${1:-} == "--session" ]]; then
+    if [[ $# -lt 2 ]]; then
+      echo "세션 ID가 필요합니다."
+      exit 1
+    fi
+    session_id="$2"
+    remember_session "$session_id"
+    shift 2
+  else
+    session_id="$(preferred_session_by_status "in_progress" || true)"
+    if [[ -z "$session_id" ]]; then
+      session_id="$(preferred_session_by_status "any" || true)"
+    fi
+  fi
+
+  if [[ -z "$session_id" ]]; then
+    echo "확인할 세션이 없습니다."
+    exit 1
+  fi
+
+  run_base_cmd show --session "$session_id" "$@"
+}
+
+run_seed_alias() {
+  local session_id=""
+
+  if [[ ${1:-} == "--session" ]]; then
+    if [[ $# -lt 2 ]]; then
+      echo "세션 ID가 필요합니다."
+      exit 1
+    fi
+    session_id="$2"
+    remember_session "$session_id"
+    shift 2
+  else
+    session_id="$(preferred_session_by_status "any" || true)"
+  fi
+
+  if [[ -z "$session_id" ]]; then
+    echo "기획서를 만들 세션이 없습니다. 먼저 'asan 명령하달 \"아이디어\"'로 시작하세요."
+    exit 1
+  fi
+
+  run_base_cmd seed --session "$session_id" "$@"
+}
+
+print_help() {
+  cat <<'EOF'
+사용법:
+  asan 명령하달 "내 아이디어"
+  asan 명령하달 -t 대시보드 "내 아이디어"
+  asan 기획 "내 답변"
+  asan 기획 -t 대시보드 "내 답변"
+  asan 진행 상황
+  asan 진행 상황 -t 대시보드
+  asan 기획서
+  asan 기획서 -t 대시보드
+
+그대로 쓸 수 있는 고급 명령:
+  asan start --task 대시보드 --context "내 아이디어"
+  asan answer --session <session_id> --answer "내 답변"
+  asan show --session <session_id>
+  asan seed --session <session_id>
+  asan list
+  asan cleanup --days 30 --status both --dry-run
+
+의미:
+  asan 명령하달  == interview 시작
+  asan 기획      == 현재 인터뷰에 답변
+  asan 진행 상황 == 현재 작업 폴더/작업 기준 인터뷰 상태 보기
+  asan 기획서    == 현재 작업 기준 seed 생성
+
+병렬 작업:
+  -t 대시보드, -t admin 처럼 작업 이름을 붙이면 같은 프로젝트에서도 세션이 덜 섞입니다.
+
+참고:
+  인자를 그냥 문장으로 넣으면 자동으로 인터뷰 시작으로 처리됩니다.
+EOF
+}
+
+if [[ $# -eq 0 ]]; then
+  print_help
+  exit 0
+fi
+
+case "${1}" in
+  -h|--help)
+    print_help
+    exit 0
+    ;;
+  interview|명령하달)
+    shift
+    parse_task_args "$@"
+    set -- "${PARSED_ARGS[@]}"
+    if [[ $# -eq 0 ]]; then
+      print_help
+      exit 0
+    fi
+    run_base_cmd start --context "$*"
+    ;;
+  기획)
+    shift
+    parse_task_args "$@"
+    run_answer_alias "${PARSED_ARGS[@]}"
+    ;;
+  진행상황|상황)
+    shift
+    parse_task_args "$@"
+    run_show_alias "${PARSED_ARGS[@]}"
+    ;;
+  진행)
+    shift
+    if [[ ${1:-} == "상황" ]]; then
+      shift
+      parse_task_args "$@"
+      run_show_alias "${PARSED_ARGS[@]}"
+    fi
+    print_help
+    exit 0
+    ;;
+  기획서)
+    shift
+    parse_task_args "$@"
+    run_seed_alias "${PARSED_ARGS[@]}"
+    ;;
+  start|answer|show|list|seed|cleanup)
+    command_name="$1"
+    shift
+    parse_task_args "$@"
+    run_base_cmd "$command_name" "${PARSED_ARGS[@]}"
+    ;;
+  *)
+    parse_task_args "$@"
+    run_base_cmd start --context "${PARSED_ARGS[*]}"
+    ;;
+esac

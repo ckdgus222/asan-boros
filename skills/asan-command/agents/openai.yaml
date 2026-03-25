@@ -1,0 +1,7 @@
+interface:
+  display_name: "아산"
+  short_description: "Korean chat command alias for the Asan interview flow"
+  default_prompt: "Use $아산 when I type commands like '아산 명령하달', '아산 기획', '아산 진행 상황', or '아산 기획서'."
+
+policy:
+  allow_implicit_invocation: true

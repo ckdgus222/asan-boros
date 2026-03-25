@@ -1,0 +1,7 @@
+interface:
+  display_name: "Idea Crystallizer"
+  short_description: "Use the installed Ouroboros interview core to turn vague ideas into a high-quality seed"
+  default_prompt: "Use $idea-crystallizer to run an actual Ouroboros-grade interview on this idea and generate a seed.yaml."
+
+policy:
+  allow_implicit_invocation: true
